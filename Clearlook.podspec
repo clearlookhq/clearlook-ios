@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'Clearlook'
-  s.version          = '0.0.1'
+  s.version          = '0.0.2'
   s.summary          = 'Privacy-first app analytics, crashes and contact taps for iOS.'
   s.description      = 'Events, screens, sessions, crashes, app hangs, out-of-memory ends and contact taps. No advertising ID, no device ID, no tracking prompt.'
   s.homepage         = 'https://clearlook.dev'

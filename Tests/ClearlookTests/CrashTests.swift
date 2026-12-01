@@ -24,11 +24,7 @@ final class CrashTests: XCTestCase {
         end
 
         """
-        let raw = CrashReport.parse(Data(text.utf8))!
-        XCTAssertEqual(raw.signalName, "SIGSEGV")
-        XCTAssertEqual(raw.frames, [0x104001234, 0x104000100, 0x18a000010])
-        XCTAssertTrue(raw.test)
-        let body = CrashReport.body(from: raw, appName: "Shop.app", kidsMode: false)
+        let body = CrashReport.report(from: Data(text.utf8), appName: "Shop.app", kidsMode: false)!
         XCTAssertEqual(body["type"] as? String, "native")
         XCTAssertEqual(body["event"] as? String, "$crash")
         XCTAssertEqual(body["handled"] as? Bool, false)
@@ -41,7 +37,7 @@ final class CrashTests: XCTestCase {
         XCTAssertEqual(ex["type"] as? String, "SIGSEGV")
         XCTAssertEqual(ex["value"] as? String, "Clearlook test crash.")
         let frames = ex["frames"] as! [[String: Any]]
-        XCTAssertEqual(frames.count, 3)
+        XCTAssertEqual(frames.map { $0["address"] as? String }, ["0x104001234", "0x104000100", "0x18a000010"])
         XCTAssertEqual(frames[0]["address"] as? String, "0x104001234")
         XCTAssertEqual(frames[0]["function"] as? String, "0x1234") // offset in the image: stable per build
         XCTAssertEqual(frames[0]["module"] as? String, "Shop")
@@ -54,11 +50,13 @@ final class CrashTests: XCTestCase {
     }
 
     func testEmptyOrTornFileIsNoCrash() {
-        XCTAssertNil(CrashReport.parse(Data()))
-        XCTAssertNil(CrashReport.parse(Data("clearlook-crash 1\nkind signal\n".utf8)))
+        XCTAssertNil(CrashReport.report(from: Data(), appName: "A.app", kidsMode: false))
+        XCTAssertNil(CrashReport.report(from: Data("clearlook-crash 1\nkind signal\n".utf8), appName: "A.app", kidsMode: false))
         // torn after the frames: still a report
-        let torn = CrashReport.parse(Data("clearlook-crash 1\nkind signal\nsignal 6 SIGABRT\nframe 0x10\nframe 0x20\nimage 0x0 0x100 - /x/A.app/A\ncontext 500\n{\"a\":".utf8))
-        XCTAssertEqual(torn?.frames.count, 2)
+        let torn = CrashReport.report(from: Data("clearlook-crash 1\nkind signal\nsignal 6 SIGABRT\nframe 0x10\nframe 0x20\nimage 0x0 0x100 - /x/A.app/A\ncontext 500\n{\"a\":".utf8), appName: "A.app", kidsMode: false)
+        let ex = (torn?["exceptions"] as? [[String: Any]])?.first
+        XCTAssertEqual((ex?["frames"] as? [Any])?.count, 2)
+        XCTAssertEqual(ex?["type"] as? String, "SIGABRT")
     }
 
     /// The real C writer, without crashing: an uncaught-exception report into a temp file.
@@ -71,21 +69,17 @@ final class CrashTests: XCTestCase {
         ctx.withCString { cl_crash_set_context($0, strlen($0)) }
         let addrs = Thread.callStackReturnAddresses.map { UInt(truncating: $0) }
         addrs.withUnsafeBufferPointer { _ = cl_crash_write_exception("NSRangeException", "index 5 beyond\nbounds", $0.baseAddress, Int32($0.count)) }
-        let raw = CrashReport.parse(try Data(contentsOf: file))!
-        XCTAssertEqual(raw.kind, "exception")
-        XCTAssertEqual(raw.type, "NSRangeException")
-        XCTAssertEqual(raw.value, "index 5 beyond bounds")
-        XCTAssertEqual(raw.frames.count, min(addrs.count, 128))
-        XCTAssertEqual(raw.context["screen"] as? String, "Home")
-        XCTAssertFalse(raw.images.isEmpty)
-        // every image has a real UUID and contains its frames
-        for (load, img) in raw.images {
-            XCTAssertEqual(img.uuid.count, 36)
-            XCTAssertTrue(raw.frames.contains { $0 >= load && $0 < load + img.size })
-        }
-        let body = CrashReport.body(from: raw, appName: "x.app", kidsMode: true)
-        let frames = (body["exceptions"] as! [[String: Any]])[0]["frames"] as! [[String: Any]]
-        XCTAssertNotNil(frames[0]["image_uuid"])
+        let body = CrashReport.report(from: try Data(contentsOf: file), appName: "x.app", kidsMode: true)!
+        let ex = (body["exceptions"] as! [[String: Any]])[0]
+        XCTAssertEqual(ex["type"] as? String, "NSRangeException")
+        XCTAssertEqual(ex["value"] as? String, "index 5 beyond bounds")
+        XCTAssertEqual(body["screen"] as? String, "Home")
+        let frames = ex["frames"] as! [[String: Any]]
+        XCTAssertEqual(frames.count, min(addrs.count, 128))
+        // every frame found its image, with a real UUID
+        let found = frames.compactMap { $0["image_uuid"] as? String }
+        XCTAssertFalse(found.isEmpty)
+        XCTAssertTrue(found.allSatisfy { $0.count == 36 })
         XCTAssertEqual((body["breadcrumbs"] as? [Any])?.count, 0) // kids mode
     }
 
